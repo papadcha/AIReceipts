@@ -5,7 +5,7 @@
 ; that write always permitted (unlike Program Files, which needs admin).
 
 #define MyAppName "Aiποδείξεις (AIReceipts)"
-#define MyAppVersion "1.0"
+#define MyAppVersion "1.1"
 #define MyAppExeName "AIReceipts.exe"
 
 [Setup]

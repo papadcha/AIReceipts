@@ -348,6 +348,35 @@ def suggest_next_receipt_no(
     return (row["max_no"] + 1) if row and row["max_no"] is not None else None
 
 
+def suggest_seira(
+    conn: sqlite3.Connection, *, company_id: int | None, contact_afm: str,
+) -> str:
+    """Αριθμητική σειρά ανά πελάτη: αν ο ΑΦΜ έχει ήδη εκδόσεις για την
+    εταιρεία, ξαναχρησιμοποιείται η σειρά του· αλλιώς παίρνει την επόμενη
+    ελεύθερη (max αριθμητικής σειράς + 1, ξεκινώντας από 1). Βγαίνει από τα
+    receipt_runs (όχι ξεχωριστός πίνακας), ώστε να συγχρονίζεται μαζί τους
+    μεταξύ μηχανημάτων. Σειρές που δεν είναι αριθμός (παλιές εκδόσεις)
+    αγνοούνται στον υπολογισμό του επόμενου."""
+    if company_id is None:
+        return "1"
+    row = conn.execute(
+        """SELECT seira FROM receipt_runs
+           WHERE company_id=? AND contact_afm=? AND deleted_at IS NULL
+                 AND TRIM(seira) GLOB '[0-9]*' AND TRIM(seira) NOT GLOB '*[^0-9]*'
+           ORDER BY id DESC LIMIT 1""",
+        (company_id, contact_afm),
+    ).fetchone()
+    if row:
+        return row["seira"].strip()
+    row = conn.execute(
+        """SELECT MAX(CAST(TRIM(seira) AS INTEGER)) AS m FROM receipt_runs
+           WHERE company_id=? AND deleted_at IS NULL
+                 AND TRIM(seira) GLOB '[0-9]*' AND TRIM(seira) NOT GLOB '*[^0-9]*'""",
+        (company_id,),
+    ).fetchone()
+    return str((row["m"] or 0) + 1)
+
+
 def record_receipt_run(
     conn: sqlite3.Connection,
     *,

@@ -656,11 +656,19 @@ class DatesPage(QWizardPage):
     def initializePage(self):
         wiz = self.wizard()
         ledger = wiz.ledger
+        # Σειρά ανά πελάτη (1, 2, 3...) -- αρίθμηση αποδείξεων ανεξάρτητη για
+        # κάθε σειρά. Συμπληρώνεται μόνο αν είναι κενή, ώστε να μη χαθεί
+        # χειροκίνητη αλλαγή όταν ο χρήστης γυρίσει πίσω και ξαναμπεί.
+        if not self.seira.text().strip():
+            self.seira.setText(dbmod.suggest_seira(
+                DB, company_id=wiz.company_id, contact_afm=ledger.customer_afm,
+            ))
         suggested = dbmod.suggest_next_receipt_no(
             DB, company_id=wiz.company_id, seira=self.seira.text(),
             receipt_prefix=wiz.receipt_prefix,
         )
-        self.receipt_no.setValue(suggested if suggested is not None else ledger.next_receipt_no)
+        # Νέα σειρά = νέα αρίθμηση από το 1 (όχι συνέχεια της καρτέλας)
+        self.receipt_no.setValue(suggested if suggested is not None else 1)
 
     def validatePage(self) -> bool:
         wiz = self.wizard()
