@@ -5,7 +5,13 @@ Desktop εφαρμογή (PySide6) για αποδείξεις ≤ νόμιμο�
 `laxefsis-receipts`. Φάση 1 / MVP: όλη η ροή wizard, χωρίς persistence
 (κάθε φορά δίνεις εταιρεία/επαφή/ανάλυση από την αρχή).
 
-## Εκτέλεση
+## Λήψη
+
+Έτοιμος installer για Windows (δεν χρειάζεται Python ή δικαιώματα διαχειριστή):
+[AIReceipts-Setup.exe](https://github.com/papadcha/AIReceipts/releases/latest/download/AIReceipts-Setup.exe)
+-- όλες οι εκδόσεις στη σελίδα [Releases](https://github.com/papadcha/AIReceipts/releases).
+
+## Εκτέλεση (από τον πηγαίο κώδικα)
 
 ```
 pip install -r requirements.txt
