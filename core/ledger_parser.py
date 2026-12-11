@@ -20,9 +20,9 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass, field
 
-import fitz  # PyMuPDF
+import fitz  # PyMuPDF (παλιό όνομα του pymupdf)
 
-AMOUNT_RE = r"\d{1,3}(?:\.\d{3})*,\d{2}"
+AMOUNT_RE = r"-?\d{1,3}(?:\.\d{3})*,\d{2}"
 DATE_RE = r"\d{1,2}/\d{1,2}/\d{4}"
 
 TXN_RE = re.compile(
@@ -67,7 +67,8 @@ class Transaction:
     desc: str
     amount: float
     kind: str           # 'debit' (τιμολόγιο - αυξάνει οφειλή) or 'credit' (απόδειξη - μειώνει οφειλή)
-    printed_balance: float  # balance printed on the row (Υπόλοιπο), for cross-check
+    printed_balance: float  # υπόλοιπο όπως τυπώνεται (χρέωση θετικό, πίστωση αρνητικό), για διασταύρωση
+    is_credit_note: bool = False  # πιστωτικό τιμολόγιο (τυπώνεται αρνητικό στη στήλη Χρέωση)
 
 
 @dataclass
@@ -97,6 +98,74 @@ def extract_text(pdf_path: str) -> str:
     return "\n".join(page.get_text() for page in doc)
 
 
+# Στήλες καρτέλας (δεξιά ευθυγράμμιση, x1 σε pt): Χρέωση, Πίστωση,
+# Προοδευτικά Χρέωση/Πίστωση, Υπόλοιπο Χρέωση/Πίστωση. Τα κενά κελιά ΔΕΝ υπάρχουν
+# στο κείμενο, οπότε η στήλη προσδιορίζεται από τη θέση, όχι από τη σειρά των ποσών.
+_COL_X1 = [346.0, 418.0, 490.0, 562.0, 634.0, 706.0]
+_AMOUNT_ONLY = re.compile(AMOUNT_RE + "$")
+_DATE_ONLY = re.compile(DATE_RE + "$")
+
+
+def _col_index(x1: float) -> int:
+    return min(range(6), key=lambda i: abs(_COL_X1[i] - x1))
+
+
+def _page_rows(page):
+    """Ομαδοποίηση λέξεων σελίδας σε γραμμές (ίδιο y)."""
+    words = sorted(page.get_text("words"), key=lambda w: (round(w[1]), w[0]))
+    rows, cur, cur_y = [], [], None
+    for w in words:
+        if cur_y is None or abs(w[1] - cur_y) <= 2.5:
+            cur.append(w)
+            cur_y = w[1] if cur_y is None else cur_y
+        else:
+            rows.append(sorted(cur, key=lambda x: x[0]))
+            cur, cur_y = [w], w[1]
+    if cur:
+        rows.append(sorted(cur, key=lambda x: x[0]))
+    return rows
+
+
+def _parse_rows(pdf_path: str):
+    """Επιστρέφει (opening_balance, [Transaction]) διαβάζοντας ποσά ανά στήλη."""
+    doc = fitz.open(pdf_path)
+    opening = 0.0
+    opening_seen = False
+    txns: list[Transaction] = []
+    for page in doc:
+        for row in _page_rows(page):
+            texts = [w[4] for w in row]
+            amounts = {}  # στήλη -> ποσό
+            label = []
+            for w in row:
+                if w[0] > 285 and _AMOUNT_ONLY.match(w[4]):
+                    amounts[_col_index(w[2])] = parse_amount(w[4])
+                elif w[0] <= 285:
+                    label.append(w[4])
+            if texts[:2] == ["Από", "μεταφορά"]:
+                # μόνο η πρώτη σελίδα δίνει το αρχικό υπόλοιπο· οι επόμενες είναι μεταφορά σελίδας
+                if not opening_seen:
+                    opening = round(amounts.get(0, 0.0) - amounts.get(1, 0.0), 2)
+                    opening_seen = True
+                continue
+            if not label or not _DATE_ONLY.match(label[0]) or len(label) < 2:
+                continue
+            code = label[1]
+            desc = " ".join(label[2:])
+            debit, credit = amounts.get(0), amounts.get(1)
+            if debit is not None and debit < 0:
+                kind, amount, cn = "credit", -debit, True   # πιστωτικό τιμολόγιο
+            elif debit is not None:
+                kind, amount, cn = "debit", debit, False
+            elif credit is not None:
+                kind, amount, cn = "credit", credit, False
+            else:
+                continue
+            bal = round(amounts.get(4, 0.0) - amounts.get(5, 0.0), 2)
+            txns.append(Transaction(label[0], code, desc, amount, kind, bal, cn))
+    return opening, txns
+
+
 def parse_ledger(pdf_path: str, exclude_codes: set[str] | None = None) -> Ledger:
     """exclude_codes: παραστατικά (π.χ. {'ΧΑΕ-0340','ΧΑΕ-0341'}) που αγνοούνται
     εντελώς, σαν να μην είχαν ποτέ εκδοθεί -- χρήσιμο για "τι θα γινόταν αν"
@@ -109,47 +178,39 @@ def parse_ledger(pdf_path: str, exclude_codes: set[str] | None = None) -> Ledger
     customer_name = re.sub(r"\s+", " ", m_cust.group(3)).strip() if m_cust else "ΑΓΝΩΣΤΟΣ ΠΕΛΑΤΗΣ"
     customer_afm = m_cust.group(4).strip() if m_cust else ""
 
-    m_open = OPENING_RE.search(text)
-    opening_balance = parse_amount(m_open.group("n4")) if m_open else 0.0
-
-    transactions: list[Transaction] = []
-    for m in TXN_RE.finditer(text):
-        desc = m.group("desc").strip()
-        n1 = parse_amount(m.group("n1"))
-        n4 = parse_amount(m.group("n4") or m.group("n3"))
-        if "Τιμολόγιο" in desc:
-            kind = "debit"
-        elif "Απόδειξη" in desc or "Πίστωση" in desc:
-            kind = "credit"
-        else:
-            # Unknown row type -> skip defensively rather than mis-book it
-            continue
-        transactions.append(
-            Transaction(
-                date=m.group("date"),
-                code=m.group("code"),
-                desc=desc,
-                amount=n1,
-                kind=kind,
-                printed_balance=n4,
-            )
-        )
+    opening_balance, transactions = _parse_rows(pdf_path)
 
     # ---- FIFO simulation over the open invoice queue, with self-check ----
     sim_transactions = [t for t in transactions if t.code not in exclude_codes]
 
     queue: list[OpenInvoice] = []
+    credit_pool = 0.0  # προκαταβολή/πίστωση χωρίς ανοιχτό τιμολόγιο -- συμψηφίζεται στα επόμενα
     if opening_balance > 0:
         queue.append(OpenInvoice("ΥΠΟΛΟΙΠΟ ΕΝΑΡΞΗΣ", "-", opening_balance))
+    elif opening_balance < 0:
+        credit_pool = -opening_balance
 
     running_balance = opening_balance
     mismatches = []
     for t in sim_transactions:
         if t.kind == "debit":
-            queue.append(OpenInvoice(t.code, t.date, t.amount))
+            inv = OpenInvoice(t.code, t.date, t.amount)
+            use = min(credit_pool, inv.remaining)
+            if use > 0.005:
+                inv.remaining = round(inv.remaining - use, 2)
+                credit_pool = round(credit_pool - use, 2)
+            if inv.remaining > 0.005:
+                queue.append(inv)
             running_balance = round(running_balance + t.amount, 2)
         else:
             remaining_credit = t.amount
+            if t.is_credit_note:
+                # το πιστωτικό ακυρώνει κατά προτίμηση το τιμολόγιο με το ίδιο ποσό
+                for inv in queue:
+                    if abs(inv.remaining - remaining_credit) < 0.005:
+                        queue.remove(inv)
+                        remaining_credit = 0.0
+                        break
             while remaining_credit > 0.005 and queue:
                 head = queue[0]
                 pay = min(head.remaining, remaining_credit)
@@ -157,6 +218,8 @@ def parse_ledger(pdf_path: str, exclude_codes: set[str] | None = None) -> Ledger
                 remaining_credit = round(remaining_credit - pay, 2)
                 if head.remaining <= 0.005:
                     queue.pop(0)
+            if remaining_credit > 0.005:
+                credit_pool = round(credit_pool + remaining_credit, 2)
             running_balance = round(running_balance - t.amount, 2)
 
         if not exclude_codes and abs(running_balance - t.printed_balance) > 0.02:
